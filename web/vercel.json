@@ -1,0 +1,5 @@
+{
+  "rewrites": [
+    { "source": "/api/spotify-preview", "destination": "/api/spotify-preview.js" }
+  ]
+}

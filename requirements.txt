@@ -1,0 +1,8 @@
+# Outillage local uniquement — la webapp (web/) est 100 % statique.
+# Sert à générer et vérifier des QR codes de test pour le scanner.
+qrcode
+pillow
+
+# Vérification automatique des QR générés.
+# Nécessite la bibliothèque système zbar : brew install zbar
+pyzbar
