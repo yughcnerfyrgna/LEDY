@@ -5,3 +5,7 @@ __pycache__/
 
 # Sorties générées par tools/make-qr.py
 canciones/
+
+# Secrets (jetons API) — jamais commiter
+choses.txt
+tools/.date-cache.json

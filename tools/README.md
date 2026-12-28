@@ -1,5 +1,17 @@
 # Générer des codes QR pour Exitoster
 
+## ⚠️ Avant d'imprimer : vérifier les dates
+
+Les dates fournies par Spotify sont celles de l'**édition** (compilation,
+remaster, remix), pas celles de la chanson : ~1 carte sur 3 était fausse
+sur l'édition 2026. Passer `verifier_dates.py` et lire
+[`DATES-CANONIQUES.md`](../DATES-CANONIQUES.md) **avant toute impression** :
+
+```bash
+.venv/bin/python tools/verifier_dates.py   # ajoute les colonnes de contrôle
+# relancer 1-2 fois les jours suivants : MusicBrainz complète au fil de l'eau
+```
+
 ## Règle d'or
 
 Le QR doit contenir **l'URL complète de la piste**, pas un lien de partage raccourci.
