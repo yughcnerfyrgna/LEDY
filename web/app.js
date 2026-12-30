@@ -192,28 +192,118 @@ async function fetchTitle(trackId) {
 }
 
 /**
+ * Normalise un texte pour comparaison : minuscules, sans accents,
+ * uniquement lettres et chiffres (renvoie une liste de mots).
+ */
+function normalize(text) {
+  return String(text || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function sameWords(a, b) {
+  const x = normalize(a).join(" ");
+  const y = normalize(b).join(" ");
+  return x.length > 0 && x === y;
+}
+
+/**
  * Retire les suffixes d'édition que les plateformes ajoutent au titre
- * (« - Remastered 2011 », « (Radio Edit) », « - Live »…), qui font
- * échouer la recherche Deezer.
+ * (« - Remastered 2011 », « (Radio Edit) », « - Live », « - En Vivo »…),
+ * qui font échouer la recherche Deezer. Même liste de bruit que
+ * tools/verifier_dates.py (voir DATES-CANONIQUES.md § 5.1).
  */
 function cleanTitle(title) {
   const stripped = String(title || "")
-    .replace(/\s*[([][^)\]]*(remaster|remastered|radio edit|live|version|edit|mix|mono|stereo|deluxe|bonus|feat\.?|featuring|from )[^)\]]*[)\]]/gi, "")
-    .replace(/\s+-\s+[^-]*(remaster|remastered|radio edit|live|version|edit|mix|mono|stereo|deluxe|bonus|feat\.?|featuring)[^-]*$/gi, "")
+    .replace(/\s*[([][^)\]]*(remaster|remastered|radio edit|live|version|edit|mix|mono|stereo|deluxe|bonus|feat\.?|featuring|with|con|from |remix|unplugged|acoustic|acustic|karaoke|instrumental|en vivo|editada|extended)[^)\]]*[)\]]/gi, "")
+    .replace(/\s+-\s+[^-]*(remaster|remastered|radio edit|live|version|edit|mix|mono|stereo|deluxe|bonus|feat\.?|featuring|remix|unplugged|acoustic|acustic|karaoke|instrumental|en vivo|editada|extended)[^-]*$/gi, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 
   return stripped || String(title || "").trim();
 }
 
-/** Extrait Deezer (MP3, CORS ouvert sur le CDN). */
-async function deezerPreview(title) {
-  const query = cleanTitle(title);
-  const data = await jsonp(
-    `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=1`
-  );
-  const preview = data?.data?.[0]?.preview;
-  return typeof preview === "string" && preview.startsWith("https://") ? preview : null;
+/**
+ * Artiste principal d'une chaîne multi-artistes (« Bad Bunny & Bomba Estéreo »
+ * → « Bad Bunny »). La comparaison d'artiste se fait sur ce premier nom.
+ * Pas de séparateur « y »/« et » : ils avalent des noms (« Bunny », « Yandel »).
+ */
+function leadArtist(name) {
+  return String(name || "").split(/\s*(?:&|feat\.?|with|con|,)\s*/i)[0].trim();
+}
+
+/**
+ * Vérifie qu'un résultat de recherche correspond à la piste scannée :
+ * même titre nettoyé, et même artiste principal. C'est le garde-fou du
+ * bug « mauvaise chanson » : un résultat non confirmé n'est jamais joué.
+ *
+ * La comparaison de titre ignore les mots d'édition (« salsa version »,
+ * « en vivo »…) : Spotify écrit « X - Salsa Version », Deezer « X (Salsa
+ * Version) » ou « X Salsa Version » — c'est la même piste.
+ */
+const EDITION_NOISE = new Set([
+  "remaster", "remastered", "radio", "edit", "live", "version", "editada",
+  "mix", "mono", "stereo", "deluxe", "bonus", "feat", "featuring", "remix",
+  "unplugged", "acoustic", "acustic", "karaoke", "instrumental", "en", "vivo",
+  "mtv", "reggaeton", "acapella", "extended", "salsa", "spanish", "espanol",
+  "english",
+]);
+
+function titleTokens(title) {
+  return normalize(cleanTitle(title)).filter((word) => !EDITION_NOISE.has(word));
+}
+
+function sameTitle(a, b) {
+  const x = titleTokens(a);
+  const y = titleTokens(b);
+  return x.length > 0 && x.join(" ") === y.join(" ");
+}
+
+function matchesTrack(resultTitle, resultArtist, wantedTitle, wantedArtist) {
+  if (!wantedArtist) return false; // sans artiste de référence, aucune validation possible
+  if (!sameTitle(resultTitle, wantedTitle)) return false;
+  return sameWords(leadArtist(resultArtist), leadArtist(wantedArtist));
+}
+
+/**
+ * Extrait Deezer validé : cherche la paire (titre, artiste) exacte.
+ * 1. recherche stricte `artist:"X" track:"Y"` (capricieuse sur la ponctuation) ;
+ * 2. repli « titre artiste » en termes simples ;
+ * 3. validation stricte du résultat avant de renvoyer quoi que ce soit.
+ * Renvoie null plutôt qu'un résultat non confirmé.
+ */
+async function deezerPreview(title, artist) {
+  const wanted = cleanTitle(title);
+  let data = await jsonp(
+    `https://api.deezer.com/search?q=${encodeURIComponent(
+      `artist:"${artist}" track:"${wanted}"`
+    )}&limit=6`
+  ).catch(() => null);
+
+  let results = data?.data || [];
+  if (!results.length) {
+    data = await jsonp(
+      `https://api.deezer.com/search?q=${encodeURIComponent(
+        `${wanted} ${artist}`
+      )}&limit=6`
+    ).catch(() => null);
+    results = data?.data || [];
+  }
+
+  for (const item of results) {
+    if (matchesTrack(item.title, item.artist?.name, title, artist)) {
+      const preview = item.preview;
+      if (typeof preview === "string" && preview.startsWith("https://")) {
+        return preview;
+      }
+    }
+  }
+  return null;
 }
 
 /** Détails d'une piste Deezer par identifiant (JSONP). */
@@ -284,12 +374,17 @@ async function resolveSpotifyShortLink(shortUrl) {
   );
 }
 
-/** Extrait iTunes (AAC non-DRM, CORS ouvert). */
-async function itunesPreview(title) {
+/**
+ * Extrait iTunes validé : `term` + `artist` sont des paramètres distincts
+ * de l'API, puis validation stricte (titre exact, artiste principal).
+ * Renvoie null plutôt qu'un résultat non confirmé.
+ */
+async function itunesPreview(title, artist) {
   const params = new URLSearchParams({
-    term: title,
+    term: cleanTitle(title),
+    artist,
     entity: "song",
-    limit: "5",
+    limit: "15",
     country: "CA",
   });
 
@@ -298,27 +393,23 @@ async function itunesPreview(title) {
 
   const data = await response.json();
   const results = Array.isArray(data.results) ? data.results : [];
-  const wanted = normalize(title);
 
-  const exact = results.find((item) => normalize(item.trackName) === wanted);
-  const chosen = exact || results[0];
-  const preview = chosen?.previewUrl;
-
-  return typeof preview === "string" && preview.startsWith("https://") ? preview : null;
-}
-
-function normalize(text) {
-  return String(text || "")
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
+  for (const item of results) {
+    if (matchesTrack(item.trackName, item.artistName, title, artist)) {
+      const preview = item.previewUrl;
+      if (typeof preview === "string" && preview.startsWith("https://")) {
+        return preview;
+      }
+    }
+  }
+  return null;
 }
 
 /**
  * Extrait Spotify via le proxy optionnel (api/spotify-preview).
- * Absent en hébergement statique : on ne sonde qu'une seule fois.
+ * Renvoie l'extrait exact **et** les métadonnées (titre, artiste) qui
+ * servent à valider les replis. Absent en hébergement statique :
+ * on ne sonde qu'une seule fois.
  */
 let proxyAvailable = null;
 
@@ -333,27 +424,52 @@ async function spotifyPreview(trackId) {
 
     const data = await response.json();
     const url = data?.previewUrl;
-    return typeof url === "string" && url.startsWith("https://") ? url : null;
+    if (typeof url !== "string" || !url.startsWith("https://")) return null;
+
+    return {
+      url,
+      title: typeof data.title === "string" ? data.title.trim() : "",
+      artist: typeof data.artist === "string" ? data.artist.trim() : "",
+    };
   } catch {
     proxyAvailable = false;
     return null;
   }
 }
 
-/** Chaîne de résolution pour une piste Spotify. */
+/**
+ * Chaîne de résolution pour une piste Spotify.
+ *
+ * 1. Proxy : l'extrait Spotify est celui de la piste scannée, par
+ *    définition — aucune validation nécessaire.
+ * 2. Sans proxy : oEmbed ne donne que le titre, jamais l'artiste. Sans
+ *    artiste de référence, aucun résultat Deezer/iTunes ne peut être
+ *    confirmé : on refuse de jouer plutôt que de risquer une autre
+ *    chanson (voir BUG-QR-CHANSON.md).
+ *
+ * Le mode « chanson complète » (futur) se branchera ici : un joueur
+ * Premium s'identifie (OAuth via le proxy), et le Web Playback SDK
+ * Spotify remplace l'extrait. Tant qu'aucun joueur n'est connecté,
+ * l'extrait de 30 s reste la seule source.
+ */
 async function resolveSpotifyPreview(trackId) {
   const direct = await spotifyPreview(trackId);
-  if (direct) return direct;
+  if (direct) return direct.url;
 
   const title = await fetchTitle(trackId);
 
-  const deezer = await deezerPreview(title).catch(() => null);
+  // Sans artiste de référence, matchesTrack() refuse tout résultat :
+  // les deux appels ci-dessous ne peuvent aboutir qu'à un refus.
+  const deezer = await deezerPreview(title, "").catch(() => null);
   if (deezer) return deezer;
 
-  const itunes = await itunesPreview(title).catch(() => null);
+  const itunes = await itunesPreview(title, "").catch(() => null);
   if (itunes) return itunes;
 
-  throw new Error("Aucun extrait audio disponible pour ce morceau.");
+  throw new Error(
+    "Extrait non confirmé pour ce morceau (proxy Spotify absent). " +
+      "Déployez l'app sur Vercel pour une résolution fiable (voir README)."
+  );
 }
 
 /** Résout une source de piste (Spotify ou Deezer) en URL d'extrait. */

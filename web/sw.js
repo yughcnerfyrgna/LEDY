@@ -1,4 +1,4 @@
-const CACHE = "exitoster-v1";
+const CACHE = "exitoster-v2";
 
 const SHELL = [
   "./",
